@@ -1,0 +1,65 @@
+name: Experimental macOS Intel dead-key build
+
+on:
+  push:
+    branches:
+      - test/macos-dead-key-build
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-dead-key-experiment
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    env:
+      CARGO_INCREMENTAL: "0"
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - name: Checkout patched source
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Verify native Intel toolchain
+        shell: bash
+        run: |
+          test "$(uname -m)" = x86_64
+          rustup target add x86_64-apple-darwin
+          rustc -vV
+          cargo --version
+          xcrun --show-sdk-version
+          df -h .
+
+      - name: Install upstream system dependencies
+        shell: bash
+        run: env CI=yes PATH="$PATH" ./get-deps
+
+      - name: Build native Intel application
+        shell: bash
+        run: |
+          cargo build --locked --release -p wezterm -p wezterm-gui -p wezterm-mux-server -p strip-ansi-escapes
+          file target/release/wezterm target/release/wezterm-gui
+          xcrun vtool -show-build target/release/wezterm-gui
+          df -h .
+
+      - name: Package using upstream script
+        shell: bash
+        run: |
+          bash ci/deploy.sh
+          shasum -a 256 WezTerm-*.zip > SHA256SUMS.txt
+
+      - name: Upload experimental archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: wezterm-dead-keys-macos-intel
+          path: |
+            WezTerm-*.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
