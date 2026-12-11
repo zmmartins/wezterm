@@ -279,6 +279,9 @@ pub trait WindowOps {
     /// Use for windows snap layouts
     fn set_maximize_button_position(&self, _rect: ScreenRect) {}
 
+    /// Center native controls in the actual integrated header (backing pixels).
+    fn center_integrated_title_buttons(&self, _top: f32, _height: f32) {}
+
     /// Requests the windowing system to start a window drag.
     ///
     /// This is only implemented on backends that handle

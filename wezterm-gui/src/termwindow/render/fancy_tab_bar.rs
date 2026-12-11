@@ -11,7 +11,7 @@ use std::rc::Rc;
 use wezterm_font::LoadedFont;
 use wezterm_term::color::{ColorAttribute, ColorPalette};
 use window::color::LinearRgba;
-use window::{IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle};
+use window::{IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle, WindowOps};
 
 const X_BUTTON: &[Poly] = &[
     Poly {
@@ -412,6 +412,13 @@ impl crate::TermWindow {
                 border.top.get() as f32
             },
         ));
+
+        // This runs when the cached bar layout is rebuilt, not for each glyph/frame.
+        if !self.config.tab_bar_at_bottom {
+            if let Some(window) = self.window.as_ref() {
+                window.center_integrated_title_buttons(border.top.get() as f32, tab_bar_height);
+            }
+        }
 
         Ok(computed)
     }

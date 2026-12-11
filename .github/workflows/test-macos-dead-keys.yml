@@ -1,15 +1,15 @@
-name: Experimental macOS Intel dead-key build
+name: Celluloid native header centering candidate
 
 on:
   push:
     branches:
-      - test/macos-dead-key-build
+      - perf/native-header-centering
 
 permissions:
   contents: read
 
 concurrency:
-  group: macos-dead-key-experiment
+  group: celluloid-native-header-centering
   cancel-in-progress: true
 
 jobs:
@@ -81,7 +81,7 @@ jobs:
       - name: Upload experimental archive
         uses: actions/upload-artifact@v7
         with:
-          name: wezterm-dead-keys-macos-intel
+          name: wezterm-celluloid-native-header-centering-macos-intel
           path: |
             WezTerm-*.zip
             SHA256SUMS.txt
