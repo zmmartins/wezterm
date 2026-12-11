@@ -10,6 +10,7 @@ use config::{Dimension, DimensionContext, TabBarColors};
 use std::rc::Rc;
 use wezterm_font::LoadedFont;
 use wezterm_term::color::{ColorAttribute, ColorPalette};
+use window::color::LinearRgba;
 use window::{IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle};
 
 const X_BUTTON: &[Poly] = &[
@@ -73,12 +74,15 @@ impl crate::TermWindow {
         let mut right_eles = vec![];
         let bar_colors = ElementColors {
             border: BorderColor::default(),
-            bg: if self.focused.is_some() {
-                self.config.window_frame.active_titlebar_bg
+            // The terminal canvas already covers the full window. Do not
+            // paint an opaque second layer over it when using transparency.
+            bg: if self.config.window_background_opacity != 1.0 {
+                LinearRgba::TRANSPARENT
+            } else if self.focused.is_some() {
+                self.config.window_frame.active_titlebar_bg.to_linear()
             } else {
-                self.config.window_frame.inactive_titlebar_bg
+                self.config.window_frame.inactive_titlebar_bg.to_linear()
             }
-            .to_linear()
             .into(),
             text: if self.focused.is_some() {
                 self.config.window_frame.active_titlebar_fg
@@ -88,14 +92,17 @@ impl crate::TermWindow {
             .to_linear()
             .into(),
         };
-        let tab_vertical_alignment = if self.config.tab_bar_at_bottom {
-            VerticalAlign::Top
-        } else {
-            VerticalAlign::Bottom
-        };
+        let tab_vertical_alignment = VerticalAlign::Middle;
 
         let item_to_elem = |item: &TabEntry| -> Element {
-            let element = Element::with_line(&font, &item.title, palette);
+            let mut element = Element::with_line(&font, &item.title, palette);
+            // The tab container owns its rounded background. Individual text
+            // runs must not paint rectangular backgrounds over it.
+            if let ElementContent::Children(kids) = &mut element.content {
+                for kid in kids {
+                    kid.colors.bg = LinearRgba::TRANSPARENT.into();
+                }
+            }
 
             let bg_color = item
                 .title
@@ -115,7 +122,6 @@ impl crate::TermWindow {
             let new_tab = colors.new_tab();
             let new_tab_hover = colors.new_tab_hover();
             let active_tab = colors.active_tab();
-            let is_bottom = self.config.tab_bar_at_bottom;
 
             match item.item {
                 TabBarItem::RightStatus | TabBarItem::LeftStatus | TabBarItem::None => element
@@ -171,187 +177,55 @@ impl crate::TermWindow {
                     bg: new_tab_hover.bg_color.to_linear().into(),
                     text: new_tab_hover.fg_color.to_linear().into(),
                 })),
-                TabBarItem::Tab { active, .. } if active => element
-                    .vertical_align(tab_vertical_alignment)
-                    .item_type(UIItemType::TabBar(item.item.clone()))
-                    .margin(if is_bottom {
-                        BoxDimension {
-                            left: Dimension::Cells(0.),
-                            right: Dimension::Cells(0.),
+                TabBarItem::Tab { active, .. } => {
+                    let tab_colors = if active { active_tab } else { colors.inactive_tab() };
+                    let bg = bg_color.unwrap_or_else(|| tab_colors.bg_color.into()).to_linear();
+                    let fg = fg_color.unwrap_or_else(|| tab_colors.fg_color.into()).to_linear();
+                    let radius = Dimension::Pixels(metrics.cell_size.height as f32 * 0.60);
+                    let corner = |poly: &'static [Poly]| SizedPoly {
+                        width: radius,
+                        height: radius,
+                        poly,
+                    };
+                    let element = element
+                        .vertical_align(VerticalAlign::Middle)
+                        .item_type(UIItemType::TabBar(item.item.clone()))
+                        .margin(BoxDimension {
+                            left: Dimension::Cells(0.25),
+                            right: Dimension::Cells(0.25),
                             top: Dimension::Cells(0.),
-                            bottom: Dimension::Cells(0.2),
-                        }
-                    } else {
-                        BoxDimension {
-                            left: Dimension::Cells(0.),
-                            right: Dimension::Cells(0.),
-                            top: Dimension::Cells(0.2),
                             bottom: Dimension::Cells(0.),
-                        }
-                    })
-                    .padding(BoxDimension {
-                        left: Dimension::Cells(0.5),
-                        right: Dimension::Cells(0.5),
-                        top: Dimension::Cells(0.25),
-                        bottom: Dimension::Cells(0.25),
-                    })
-                    .border(BoxDimension::new(Dimension::Pixels(1.)))
-                    .border_corners(Some(if is_bottom {
-                        Corners {
-                            top_left: SizedPoly::none(),
-                            top_right: SizedPoly::none(),
-                            bottom_left: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: BOTTOM_LEFT_ROUNDED_CORNER,
-                            },
-                            bottom_right: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: BOTTOM_RIGHT_ROUNDED_CORNER,
-                            },
-                        }
-                    } else {
-                        Corners {
-                            top_left: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: TOP_LEFT_ROUNDED_CORNER,
-                            },
-                            top_right: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: TOP_RIGHT_ROUNDED_CORNER,
-                            },
-                            bottom_left: SizedPoly::none(),
-                            bottom_right: SizedPoly::none(),
-                        }
-                    }))
-                    .colors(ElementColors {
-                        border: BorderColor::new(
-                            bg_color
-                                .unwrap_or_else(|| active_tab.bg_color.into())
-                                .to_linear(),
-                        ),
-                        bg: bg_color
-                            .unwrap_or_else(|| active_tab.bg_color.into())
-                            .to_linear()
-                            .into(),
-                        text: fg_color
-                            .unwrap_or_else(|| active_tab.fg_color.into())
-                            .to_linear()
-                            .into(),
-                    }),
-                TabBarItem::Tab { .. } => element
-                    .vertical_align(tab_vertical_alignment)
-                    .item_type(UIItemType::TabBar(item.item.clone()))
-                    .margin(if is_bottom {
-                        BoxDimension {
-                            left: Dimension::Cells(0.),
-                            right: Dimension::Cells(0.),
-                            top: Dimension::Cells(0.),
-                            bottom: Dimension::Cells(0.2),
-                        }
-                    } else {
-                        BoxDimension {
-                            left: Dimension::Cells(0.),
-                            right: Dimension::Cells(0.),
-                            top: Dimension::Cells(0.2),
-                            bottom: Dimension::Cells(0.),
-                        }
-                    })
-                    .padding(BoxDimension {
-                        left: Dimension::Cells(0.5),
-                        right: Dimension::Cells(0.5),
-                        top: Dimension::Cells(0.25),
-                        bottom: Dimension::Cells(0.25),
-                    })
-                    .border(BoxDimension::new(Dimension::Pixels(1.)))
-                    .border_corners(Some(if is_bottom {
-                        Corners {
-                            top_left: SizedPoly {
-                                width: Dimension::Cells(0.),
-                                height: Dimension::Cells(0.33),
-                                poly: &[],
-                            },
-                            top_right: SizedPoly {
-                                width: Dimension::Cells(0.),
-                                height: Dimension::Cells(0.33),
-                                poly: &[],
-                            },
-                            bottom_left: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: BOTTOM_LEFT_ROUNDED_CORNER,
-                            },
-                            bottom_right: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: BOTTOM_RIGHT_ROUNDED_CORNER,
-                            },
-                        }
-                    } else {
-                        Corners {
-                            top_left: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: TOP_LEFT_ROUNDED_CORNER,
-                            },
-                            top_right: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: TOP_RIGHT_ROUNDED_CORNER,
-                            },
-                            bottom_left: SizedPoly {
-                                width: Dimension::Cells(0.),
-                                height: Dimension::Cells(0.33),
-                                poly: &[],
-                            },
-                            bottom_right: SizedPoly {
-                                width: Dimension::Cells(0.),
-                                height: Dimension::Cells(0.33),
-                                poly: &[],
-                            },
-                        }
-                    }))
-                    .colors({
-                        let inactive_tab = colors.inactive_tab();
-                        let bg = bg_color
-                            .unwrap_or_else(|| inactive_tab.bg_color.into())
-                            .to_linear();
-                        let edge = colors.inactive_tab_edge().to_linear();
-                        ElementColors {
-                            border: BorderColor {
-                                left: bg,
-                                right: edge,
-                                top: bg,
-                                bottom: bg,
-                            },
-                            bg: bg.into(),
-                            text: fg_color
-                                .unwrap_or_else(|| inactive_tab.fg_color.into())
-                                .to_linear()
-                                .into(),
-                        }
-                    })
-                    .hover_colors({
-                        let inactive_tab_hover = colors.inactive_tab_hover();
-                        Some(ElementColors {
-                            border: BorderColor::new(
-                                bg_color
-                                    .unwrap_or_else(|| inactive_tab_hover.bg_color.into())
-                                    .to_linear(),
-                            ),
-                            bg: bg_color
-                                .unwrap_or_else(|| inactive_tab_hover.bg_color.into())
-                                .to_linear()
-                                .into(),
-                            text: fg_color
-                                .unwrap_or_else(|| inactive_tab_hover.fg_color.into())
-                                .to_linear()
-                                .into(),
                         })
-                    }),
+                        .padding(BoxDimension {
+                            left: Dimension::Cells(1.0),
+                            right: Dimension::Cells(1.0),
+                            top: Dimension::Cells(0.15),
+                            bottom: Dimension::Cells(0.15),
+                        })
+                        .border(BoxDimension::new(Dimension::Pixels(1.)))
+                        .border_corners(Some(Corners {
+                            top_left: corner(TOP_LEFT_ROUNDED_CORNER),
+                            top_right: corner(TOP_RIGHT_ROUNDED_CORNER),
+                            bottom_left: corner(BOTTOM_LEFT_ROUNDED_CORNER),
+                            bottom_right: corner(BOTTOM_RIGHT_ROUNDED_CORNER),
+                        }))
+                        .colors(ElementColors {
+                            border: BorderColor::new(bg),
+                            bg: bg.into(),
+                            text: fg.into(),
+                        });
+                    if active {
+                        element
+                    } else {
+                        let hover = colors.inactive_tab_hover();
+                        let bg = hover.bg_color.to_linear();
+                        element.hover_colors(Some(ElementColors {
+                            border: BorderColor::new(bg),
+                            bg: bg.into(),
+                            text: hover.fg_color.to_linear().into(),
+                        }))
+                    }
+                }
                 TabBarItem::WindowButton(button) => window_button_element(
                     button,
                     self.window_state.contains(window::WindowState::MAXIMIZED),
@@ -445,7 +319,7 @@ impl crate::TermWindow {
             if self.config.integrated_title_button_style == IntegratedTitleButtonStyle::MacOsNative
             {
                 if !self.window_state.contains(window::WindowState::FULL_SCREEN) {
-                    Dimension::Pixels(70.0)
+                    Dimension::Pixels(82.0)
                 } else {
                     Dimension::Cells(0.5)
                 }
@@ -471,6 +345,11 @@ impl crate::TermWindow {
         children.push(
             Element::new(&font, ElementContent::Children(right_eles))
                 .colors(bar_colors.clone())
+                .vertical_align(VerticalAlign::Middle)
+                .padding(BoxDimension {
+                    right: Dimension::Cells(1.0),
+                    ..BoxDimension::default()
+                })
                 .float(Float::Right),
         );
 
