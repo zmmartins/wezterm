@@ -1188,7 +1188,7 @@ impl WindowInner {
     // The Celluloid renderer reserves a taller integrated header. Translate
     // the existing titlebar container as a unit (no reparenting or new buttons).
     // Compare absolute centers to avoid cumulative offsets on layout updates.
-    fn center_integrated_title_buttons(&self, top: f32, height: f32) {
+    fn center_integrated_title_buttons(&mut self, top: f32, height: f32) {
         if self.is_fullscreen()
             || self.config.integrated_title_button_style != IntegratedTitleButtonStyle::MacOsNative
             || !self.config.window_decorations.contains(WindowDecorations::INTEGRATED_BUTTONS)
