@@ -96,14 +96,6 @@ impl crate::TermWindow {
 
         let item_to_elem = |item: &TabEntry| -> Element {
             let mut element = Element::with_line(&font, &item.title, palette);
-            // The tab container owns its rounded background. Individual text
-            // runs must not paint rectangular backgrounds over it.
-            if let ElementContent::Children(kids) = &mut element.content {
-                for kid in kids {
-                    kid.colors.bg = LinearRgba::TRANSPARENT.into();
-                }
-            }
-
             let bg_color = item
                 .title
                 .get_cell(0)
@@ -178,6 +170,21 @@ impl crate::TermWindow {
                     text: new_tab_hover.fg_color.to_linear().into(),
                 })),
                 TabBarItem::Tab { active, .. } => {
+                    // The capsule owns its background and hover state. For
+                    // single-colour titles (including Celluloid), inherit its
+                    // current foreground so hovering updates text and fill
+                    // together. Preserve explicitly multicoloured titles.
+                    if let ElementContent::Children(kids) = &mut element.content {
+                        let uniform_text = kids.first().map_or(false, |first| {
+                            kids.iter().all(|kid| kid.colors.text == first.colors.text)
+                        });
+                        for kid in kids {
+                            kid.colors.bg = LinearRgba::TRANSPARENT.into();
+                            if uniform_text {
+                                kid.colors.text = InheritableColor::Inherited;
+                            }
+                        }
+                    }
                     let tab_colors = if active { active_tab } else { colors.inactive_tab() };
                     let bg = bg_color.unwrap_or_else(|| tab_colors.bg_color.into()).to_linear();
                     let fg = fg_color.unwrap_or_else(|| tab_colors.fg_color.into()).to_linear();
