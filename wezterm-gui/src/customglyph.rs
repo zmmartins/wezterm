@@ -648,6 +648,7 @@ pub enum PolyStyle {
     Outline,
     // A line with twice the thickness of underlines
     OutlineHeavy,
+    OutlineRound,
 }
 
 impl PolyStyle {
@@ -660,11 +661,16 @@ impl PolyStyle {
             PolyStyle::OutlineThin
             | PolyStyle::Outline
             | PolyStyle::OutlineHeavy
+            | PolyStyle::OutlineRound
             | PolyStyle::OutlineAlpha => {
                 let mut stroke = Stroke::default();
                 stroke.width = width;
                 if self == PolyStyle::OutlineHeavy {
                     stroke.width *= 3.01; // NOTE: Changing this makes block cursor disproportionate at different font sizes and resolutions
+                } else if self == PolyStyle::OutlineRound {
+                    stroke.width = (width * 1.65).max(1.0);
+                    stroke.line_cap = tiny_skia::LineCap::Round;
+                    stroke.line_join = tiny_skia::LineJoin::Round;
                 } else if self == PolyStyle::OutlineThin {
                     stroke.width = 1.2;
                 } else if self == PolyStyle::OutlineAlpha {
@@ -698,6 +704,16 @@ impl BlockKey {
     pub fn from_char(c: char) -> Option<Self> {
         let c = c as u32;
         Some(match c {
+            // Celluloid rounded prompt chevron (U+276F).
+            0x276f => Self::Poly(&[Poly {
+                path: &[
+                    PolyCommand::MoveTo(BlockCoord::Frac(1, 4), BlockCoord::Frac(1, 3)),
+                    PolyCommand::LineTo(BlockCoord::Frac(3, 5), BlockCoord::Frac(1, 2)),
+                    PolyCommand::LineTo(BlockCoord::Frac(1, 4), BlockCoord::Frac(2, 3)),
+                ],
+                intensity: BlockAlpha::Full,
+                style: PolyStyle::OutlineRound,
+            }]),
             // [─] BOX DRAWINGS LIGHT HORIZONTAL
             0x2500 => Self::Poly(&[Poly {
                 path: &[
@@ -5077,27 +5093,47 @@ impl GlyphCache {
 
         match shape {
             None => {}
-            Some(CursorShape::Default) => {
-                buffer.clear_rect(cell_rect, SrgbaPixel::rgba(0xff, 0xff, 0xff, 0xff));
-            }
-            Some(CursorShape::BlinkingBlock | CursorShape::SteadyBlock) => {
-                self.draw_polys(
-                    &metrics,
-                    &[Poly {
-                        path: &[
-                            PolyCommand::MoveTo(BlockCoord::Zero, BlockCoord::Zero),
-                            PolyCommand::LineTo(BlockCoord::One, BlockCoord::Zero),
-                            PolyCommand::LineTo(BlockCoord::One, BlockCoord::One),
-                            PolyCommand::LineTo(BlockCoord::Zero, BlockCoord::One),
-                            PolyCommand::LineTo(BlockCoord::Zero, BlockCoord::Zero),
-                        ],
-                        intensity: BlockAlpha::Full,
-                        style: PolyStyle::OutlineHeavy,
-                    }],
-                    &mut buffer,
-                    PolyAA::AntiAlias,
-                    BlendMode::default(),
-                );
+            Some(CursorShape::Default | CursorShape::BlinkingBlock | CursorShape::SteadyBlock) => {
+                // Default is the filled active block; the other two are the
+                // outline used for an inactive/unfocused pane.
+                let filled = shape == Some(CursorShape::Default);
+                let (w, h) = buffer.image_dimensions();
+                let (w, h) = (w as f32, h as f32);
+                let thickness = (metrics.underline_height as f32).max(1.)
+                    .min(w.min(h) / 3.);
+                let inset = if filled { 0. } else { thickness / 2. };
+                let (left, top, right, bottom) = (inset, inset, w - inset, h - inset);
+                let r = (w.min(h) * 0.20)
+                    .min((right - left) / 2.)
+                    .min((bottom - top) / 2.);
+                let mut pb = PathBuilder::new();
+                pb.move_to(left + r, top);
+                pb.line_to(right - r, top);
+                pb.quad_to(right, top, right, top + r);
+                pb.line_to(right, bottom - r);
+                pb.quad_to(right, bottom, right - r, bottom);
+                pb.line_to(left + r, bottom);
+                pb.quad_to(left, bottom, left, bottom - r);
+                pb.line_to(left, top + r);
+                pb.quad_to(left, top, left + r, top);
+                pb.close();
+                if let Some(path) = pb.finish() {
+                    let mut paint = Paint::default();
+                    paint.set_color(tiny_skia::Color::from_rgba(1., 1., 1., 1.).unwrap());
+                    paint.anti_alias = true;
+                    let mut pixmap = PixmapMut::from_bytes(
+                        buffer.pixel_data_slice_mut(),
+                        w as u32,
+                        h as u32,
+                    ).expect("cursor bitmap");
+                    if filled {
+                        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+                    } else {
+                        let mut stroke = Stroke::default();
+                        stroke.width = thickness;
+                        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                    }
+                }
             }
             Some(CursorShape::BlinkingBar | CursorShape::SteadyBar) => {
                 self.draw_polys(

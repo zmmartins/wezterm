@@ -65,6 +65,8 @@ pub struct LineQuadCacheKey {
     pub top_pixel_y: NotNan<f32>,
     pub left_pixel_x: NotNan<f32>,
     pub phys_line_idx: usize,
+    pub pane_cols: usize,
+    pub pane_rows: usize,
     pub pane_id: PaneId,
     pub pane_is_active: bool,
     /// A cursor position with the y value fixed at 0.
@@ -131,6 +133,8 @@ pub struct RenderScreenLineParams<'a> {
     /// needs to be rendered, measured in pixels
     pub left_pixel_x: f32,
     pub pixel_width: f32,
+    /// Visible cell area in window pixel coordinates, for image clipping.
+    pub image_clip: RectF,
     pub stable_line_idx: Option<StableRowIndex>,
     pub line: &'a Line,
     pub selection: Range<usize>,
@@ -493,25 +497,39 @@ impl crate::TermWindow {
             (*bottom_right.y - *top_left.y) * height as f32 / texture_height,
         );
 
-        let texture_rect = TextureRect::new(origin, size);
-
-        let mut quad = layers.allocate(layer_num)?;
         let cell_width = params.render_metrics.cell_size.width as f32;
         let cell_height = params.render_metrics.cell_size.height as f32;
-        let pos_y = (self.dimensions.pixel_height as f32 / -2.) + params.top_pixel_y;
-
-        let pos_x = (self.dimensions.pixel_width as f32 / -2.)
-            + params.left_pixel_x
-            + (cell_idx as f32 * cell_width);
-
+        let pos_y = params.top_pixel_y;
+        let pos_x = params.left_pixel_x + cell_idx as f32 * cell_width;
         let (padding_left, padding_top, padding_right, padding_bottom) = image.padding();
 
-        quad.set_position(
-            pos_x + padding_left as f32,
-            pos_y + padding_top as f32,
-            pos_x + cell_width + padding_left as f32 - padding_right as f32,
-            pos_y + cell_height + padding_top as f32 - padding_bottom as f32,
+        // Image cells can retain their old geometry after a pane is resized.
+        // Clip the destination to the pane, and crop the texture by the same
+        // fraction rather than stretching the image into the remaining area.
+        let x0 = pos_x + padding_left as f32;
+        let y0 = pos_y + padding_top as f32;
+        let x1 = x0 + cell_width - padding_right as f32;
+        let y1 = y0 + cell_height - padding_bottom as f32;
+        let left = x0.max(params.image_clip.min_x());
+        let right = x1.min(params.image_clip.max_x());
+        let top = y0.max(params.image_clip.min_y());
+        let bottom = y1.min(params.image_clip.max_y());
+        if right <= left || bottom <= top {
+            return Ok(());
+        }
+        let u0 = (left - x0) / (x1 - x0);
+        let u1 = (right - x0) / (x1 - x0);
+        let v0 = (top - y0) / (y1 - y0);
+        let v1 = (bottom - y0) / (y1 - y0);
+        let texture_rect = TextureRect::new(
+            TextureCoord::new(origin.x + size.width * u0, origin.y + size.height * v0),
+            TextureSize::new(size.width * (u1 - u0), size.height * (v1 - v0)),
         );
+
+        let mut quad = layers.allocate(layer_num)?;
+        let gl_x = self.dimensions.pixel_width as f32 / -2.;
+        let gl_y = self.dimensions.pixel_height as f32 / -2.;
+        quad.set_position(gl_x + left, gl_y + top, gl_x + right, gl_y + bottom);
         quad.set_hsv(hsv);
         quad.set_fg_color(glyph_color);
         quad.set_texture(texture_rect);

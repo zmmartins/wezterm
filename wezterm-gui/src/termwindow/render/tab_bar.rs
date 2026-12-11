@@ -62,6 +62,12 @@ impl crate::TermWindow {
                 top_pixel_y: tab_bar_y,
                 left_pixel_x: 0.,
                 pixel_width: self.dimensions.pixel_width as f32,
+                image_clip: euclid::rect(
+                    0.,
+                    tab_bar_y,
+                    self.dimensions.pixel_width as f32,
+                    self.render_metrics.cell_size.height as f32,
+                ),
                 stable_line_idx: None,
                 line: self.tab_bar.line(),
                 selection: 0..0,
@@ -113,7 +119,7 @@ impl crate::TermWindow {
     ) -> anyhow::Result<f32> {
         if config.use_fancy_tab_bar {
             let font = fontconfig.title_font()?;
-            Ok((font.metrics().cell_height.get() as f32 * 1.75).ceil())
+            Ok((font.metrics().cell_height.get() as f32 * 2.10).ceil())
         } else {
             Ok(render_metrics.cell_size.height as f32)
         }

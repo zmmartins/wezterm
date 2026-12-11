@@ -439,6 +439,8 @@ impl crate::TermWindow {
                                 * self.term_window.render_metrics.cell_size.height as f32,
                         left_pixel_x: NotNan::new(self.left_pixel_x).unwrap(),
                         phys_line_idx: line_idx,
+                        pane_cols: self.pos.width,
+                        pane_rows: self.pos.height,
                         reverse_video: self.dims.reverse_video,
                     };
 
@@ -494,6 +496,15 @@ impl crate::TermWindow {
                                 left_pixel_x: self.left_pixel_x,
                                 pixel_width: self.dims.cols as f32
                                     * self.term_window.render_metrics.cell_size.width as f32,
+                                image_clip: euclid::rect(
+                                    self.left_pixel_x,
+                                    self.top_pixel_y + self.pos.top as f32
+                                        * self.term_window.render_metrics.cell_size.height as f32,
+                                    self.pos.width as f32
+                                        * self.term_window.render_metrics.cell_size.width as f32,
+                                    self.pos.height as f32
+                                        * self.term_window.render_metrics.cell_size.height as f32,
+                                ),
                                 stable_line_idx: Some(stable_row),
                                 line: &line,
                                 selection: selrange.clone(),

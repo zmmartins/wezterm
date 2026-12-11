@@ -181,7 +181,7 @@ impl crate::TermWindow {
                     let tab_colors = if active { active_tab } else { colors.inactive_tab() };
                     let bg = bg_color.unwrap_or_else(|| tab_colors.bg_color.into()).to_linear();
                     let fg = fg_color.unwrap_or_else(|| tab_colors.fg_color.into()).to_linear();
-                    let radius = Dimension::Pixels(metrics.cell_size.height as f32 * 0.60);
+                    let radius = Dimension::Pixels(metrics.cell_size.height as f32 * 0.68);
                     let corner = |poly: &'static [Poly]| SizedPoly {
                         width: radius,
                         height: radius,
@@ -191,16 +191,16 @@ impl crate::TermWindow {
                         .vertical_align(VerticalAlign::Middle)
                         .item_type(UIItemType::TabBar(item.item.clone()))
                         .margin(BoxDimension {
-                            left: Dimension::Cells(0.25),
-                            right: Dimension::Cells(0.25),
+                            left: Dimension::Cells(0.35),
+                            right: Dimension::Cells(0.35),
                             top: Dimension::Cells(0.),
                             bottom: Dimension::Cells(0.),
                         })
                         .padding(BoxDimension {
                             left: Dimension::Cells(1.0),
                             right: Dimension::Cells(1.0),
-                            top: Dimension::Cells(0.15),
-                            bottom: Dimension::Cells(0.15),
+                            top: Dimension::Cells(0.23),
+                            bottom: Dimension::Cells(0.23),
                         })
                         .border(BoxDimension::new(Dimension::Pixels(1.)))
                         .border_corners(Some(Corners {
@@ -319,7 +319,7 @@ impl crate::TermWindow {
             if self.config.integrated_title_button_style == IntegratedTitleButtonStyle::MacOsNative
             {
                 if !self.window_state.contains(window::WindowState::FULL_SCREEN) {
-                    Dimension::Pixels(82.0)
+                    Dimension::Pixels(90.0)
                 } else {
                     Dimension::Cells(0.5)
                 }
@@ -347,7 +347,7 @@ impl crate::TermWindow {
                 .colors(bar_colors.clone())
                 .vertical_align(VerticalAlign::Middle)
                 .padding(BoxDimension {
-                    right: Dimension::Cells(1.0),
+                    right: Dimension::Cells(1.5),
                     ..BoxDimension::default()
                 })
                 .float(Float::Right),
@@ -355,13 +355,26 @@ impl crate::TermWindow {
 
         let content = ElementContent::Children(children);
 
+        // A faint separator on the content-facing edge, with the reserved
+        // height including the separator so hit testing and pane layout agree.
+        let mut root_colors = bar_colors;
+        let separator = palette.foreground.to_linear().mul_alpha(0.16);
+        let mut separator_border = BoxDimension::default();
+        if self.config.tab_bar_at_bottom {
+            root_colors.border.top = separator;
+            separator_border.top = Dimension::Pixels(1.);
+        } else {
+            root_colors.border.bottom = separator;
+            separator_border.bottom = Dimension::Pixels(1.);
+        }
         let tabs = Element::new(&font, content)
             .display(DisplayType::Block)
             .item_type(UIItemType::TabBar(TabBarItem::None))
             .min_width(Some(Dimension::Pixels(self.dimensions.pixel_width as f32)))
-            .min_height(Some(Dimension::Pixels(tab_bar_height)))
+            .min_height(Some(Dimension::Pixels((tab_bar_height - 1.).max(0.))))
+            .border(separator_border)
             .vertical_align(tab_vertical_alignment)
-            .colors(bar_colors);
+            .colors(root_colors);
 
         let border = self.get_os_border();
 
