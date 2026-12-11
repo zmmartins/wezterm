@@ -1,15 +1,15 @@
-name: Celluloid native header centering candidate
+name: Celluloid native window drag candidate
 
 on:
   push:
     branches:
-      - perf/native-header-centering
+      - perf/native-window-drag
 
 permissions:
   contents: read
 
 concurrency:
-  group: celluloid-native-header-centering
+  group: celluloid-native-window-drag
   cancel-in-progress: true
 
 jobs:
@@ -81,7 +81,7 @@ jobs:
       - name: Upload experimental archive
         uses: actions/upload-artifact@v7
         with:
-          name: wezterm-celluloid-native-header-centering-macos-intel
+          name: wezterm-celluloid-native-window-drag-macos-intel
           path: |
             WezTerm-*.zip
             SHA256SUMS.txt

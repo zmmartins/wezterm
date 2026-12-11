@@ -44,7 +44,7 @@ use raw_window_handle::{
     HasWindowHandle, RawDisplayHandle, RawWindowHandle, WindowHandle,
 };
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_void, CStr};
 use std::path::PathBuf;
 use std::ptr::NonNull;
@@ -54,6 +54,12 @@ use wezterm_font::FontConfiguration;
 use wezterm_input_types::{
     is_ascii_control, IntegratedTitleButtonStyle, KeyboardLedStatus, DEFAULT_SCROLL_LINES_PER_TICK,
 };
+
+// Scoped to synchronous left-button-down dispatch on the AppKit thread.
+// Store only the window identity and the request, never retain an NSEvent.
+thread_local! {
+    static NATIVE_DRAG_REQUEST: Cell<Option<(id, bool)>> = const { Cell::new(None) };
+}
 
 #[allow(non_upper_case_globals)]
 const NSViewLayerContentsPlacementTopLeft: NSInteger = 11;
@@ -812,6 +818,16 @@ impl WindowOps for Window {
             inner.center_integrated_title_buttons(top, height);
             Ok(())
         });
+    }
+
+    fn request_native_drag_move(&self) -> bool {
+        NATIVE_DRAG_REQUEST.with(|request| match request.get() {
+            Some((window, _)) if window == self.ns_window => {
+                request.set(Some((window, true)));
+                true
+            }
+            _ => false,
+        })
     }
 
     fn set_window_position(&self, coords: ScreenPoint) {
@@ -2497,7 +2513,29 @@ impl WindowView {
     }
 
     extern "C" fn mouse_down(this: &mut Object, _sel: Sel, nsevent: id) {
+        let window: id = unsafe { msg_send![this as id, window] };
+        let can_drag = !window.is_null() && unsafe {
+            let movable: BOOL = msg_send![window, isMovable];
+            let supported: BOOL = msg_send![window, respondsToSelector: sel!(performWindowDragWithEvent:)];
+            from_yes_no(movable) && from_yes_no(supported)
+        };
+
+        // Let the GUI hit-test the original press. Only an eligible empty
+        // header item will request a native drag. Do not call into AppKit's
+        // drag machinery while mouse_common holds its RefCell borrow.
+        let prior = NATIVE_DRAG_REQUEST.with(|request| {
+            request.replace(if can_drag { Some((window, false)) } else { None })
+        });
         Self::mouse_common(this, nsevent, MouseEventKind::Press(MousePress::Left));
+        let requested = NATIVE_DRAG_REQUEST.with(|request| request.replace(prior));
+
+        if matches!(requested, Some((_, true))) {
+            // AppKit hands the gesture off to the WindowServer and may not
+            // deliver mouse-up. The GUI has already cleared its capture state.
+            unsafe {
+                let _: () = msg_send![window, performWindowDragWithEvent: nsevent];
+            }
+        }
     }
     extern "C" fn right_mouse_up(this: &mut Object, _sel: Sel, nsevent: id) {
         Self::mouse_common(this, nsevent, MouseEventKind::Release(MousePress::Right));

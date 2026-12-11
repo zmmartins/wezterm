@@ -288,6 +288,13 @@ pub trait WindowOps {
     /// window movement on the server side (Wayland).
     fn request_drag_move(&self) {}
 
+    /// Request a native drag using the mouse-down currently being dispatched.
+    /// A true result transfers ownership of the gesture to the OS; the caller
+    /// must clear its manual drag/capture state without waiting for mouse-up.
+    fn request_native_drag_move(&self) -> bool {
+        false
+    }
+
     /// Signal to the windowing system that the mouse is over
     /// a window dragging area.
     ///

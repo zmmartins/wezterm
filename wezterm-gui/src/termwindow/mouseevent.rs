@@ -484,6 +484,20 @@ impl super::TermWindow {
                             }
                         }
                     }
+                    // For a top integrated header, prefer the macOS window
+                    // server's native drag. Other backends and unsupported
+                    // window styles retain the original manual path.
+                    if !maximized
+                        && !self.config.tab_bar_at_bottom
+                        && self.config.window_decorations.contains(WindowDecorations::INTEGRATED_BUTTONS)
+                        && context.request_native_drag_move()
+                    {
+                        self.window_drag_position.take();
+                        self.current_mouse_capture = None;
+                        self.current_mouse_buttons.retain(|p| p != &MousePress::Left);
+                        return;
+                    }
+
                     // Potentially starting a drag by the tab bar
                     if !maximized {
                         self.window_drag_position.replace(event.clone());
