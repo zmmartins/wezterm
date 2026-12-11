@@ -96,6 +96,13 @@ impl crate::TermWindow {
 
         let item_to_elem = |item: &TabEntry| -> Element {
             let mut element = Element::with_line(&font, &item.title, palette);
+            // Status titles also contain palette-derived backgrounds. Keep
+            // those text runs transparent to preserve the continuous header.
+            if let ElementContent::Children(kids) = &mut element.content {
+                for kid in kids {
+                    kid.colors.bg = LinearRgba::TRANSPARENT.into();
+                }
+            }
             let bg_color = item
                 .title
                 .get_cell(0)
@@ -179,7 +186,6 @@ impl crate::TermWindow {
                             kids.iter().all(|kid| kid.colors.text == first.colors.text)
                         });
                         for kid in kids {
-                            kid.colors.bg = LinearRgba::TRANSPARENT.into();
                             if uniform_text {
                                 kid.colors.text = InheritableColor::Inherited;
                             }
