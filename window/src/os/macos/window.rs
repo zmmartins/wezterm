@@ -1184,10 +1184,8 @@ impl WindowInner {
         }
     }
 
-    // AppKit places the native controls in the standard-height titlebar.
-    // The Celluloid renderer reserves a taller integrated header. Translate
-    // the existing titlebar container as a unit (no reparenting or new buttons).
-    // Compare absolute centers to avoid cumulative offsets on layout updates.
+    // Center individual controls without translating AppKit's titlebar
+    // container, which also owns native frame/separator drawing.
     fn center_integrated_title_buttons(&mut self, top: f32, height: f32) {
         if self.is_fullscreen()
             || self.config.integrated_title_button_style != IntegratedTitleButtonStyle::MacOsNative
@@ -1197,37 +1195,13 @@ impl WindowInner {
         {
             return;
         }
-
         unsafe {
-            let Some(container) = get_titlebar_view_container(&self.window) else {
-                return;
-            };
-            let container = container.load();
-            let container_view = *container;
-            if container_view.is_null() {
-                return;
-            }
-            let parent: id = msg_send![container_view, superview];
             let content = self.window.contentView();
-            let button = self.window.standardWindowButton_(appkit::NSWindowButton::NSWindowCloseButton);
-            if parent.is_null() || content.is_null() || button.is_null() {
-                return;
-            }
-            let button_parent: id = msg_send![button, superview];
-            if button_parent.is_null() {
-                return;
-            }
             let scale: CGFloat = msg_send![*self.window, backingScaleFactor];
-            if !scale.is_finite() || scale <= 0. {
+            if content.is_null() || !scale.is_finite() || scale <= 0. {
                 return;
             }
             let bounds: NSRect = msg_send![content, bounds];
-            let button_frame: NSRect = msg_send![button, frame];
-            let center = NSPoint::new(
-                button_frame.origin.x + button_frame.size.width / 2.,
-                button_frame.origin.y + button_frame.size.height / 2.,
-            );
-            let actual = NSView::convertPoint_fromView_(parent, center, button_parent);
             let offset = (top as f64 + height as f64 / 2.) / scale;
             let flipped: BOOL = msg_send![content, isFlipped];
             let target_y = if from_yes_no(flipped) {
@@ -1235,17 +1209,29 @@ impl WindowInner {
             } else {
                 bounds.origin.y + bounds.size.height - offset
             };
-            let target = NSView::convertPoint_fromView_(
-                parent,
-                NSPoint::new(bounds.origin.x, target_y),
-                content,
-            );
-            let dy = target.y - actual.y;
-            // Do not trigger native view layout if the position is already correct.
-            if dy.abs() > 0.25 {
-                let frame: NSRect = msg_send![container_view, frame];
-                let origin = NSPoint::new(frame.origin.x, frame.origin.y + dy);
-                let _: () = msg_send![container_view, setFrameOrigin: origin];
+            for kind in [
+                appkit::NSWindowButton::NSWindowCloseButton,
+                appkit::NSWindowButton::NSWindowMiniaturizeButton,
+                appkit::NSWindowButton::NSWindowZoomButton,
+            ] {
+                let button = self.window.standardWindowButton_(kind);
+                if button.is_null() {
+                    continue;
+                }
+                let parent: id = msg_send![button, superview];
+                if parent.is_null() {
+                    continue;
+                }
+                let frame: NSRect = msg_send![button, frame];
+                let target = NSView::convertPoint_fromView_(
+                    parent,
+                    NSPoint::new(bounds.origin.x, target_y),
+                    content,
+                );
+                let y = target.y - frame.size.height / 2.;
+                if (y - frame.origin.y).abs() > 0.25 {
+                    let _: () = msg_send![button, setFrameOrigin: NSPoint::new(frame.origin.x, y)];
+                }
             }
         }
     }
@@ -1466,8 +1452,11 @@ impl WindowInner {
     }
 
     fn set_resize_increments(&self, incr: ResizeIncrement) {
-        let min_width = incr.base_width + incr.x;
-        let min_height = incr.base_height + incr.y;
+        let integrated = self.config.window_decorations.contains(WindowDecorations::INTEGRATED_BUTTONS)
+            && self.config.integrated_title_button_style == IntegratedTitleButtonStyle::MacOsNative
+            && !self.config.tab_bar_at_bottom;
+        let min_width = f64::from(incr.base_width + incr.x).max(if integrated { 360. } else { 0. });
+        let min_height = f64::from(incr.base_height + incr.y).max(if integrated { 180. } else { 0. });
         unsafe {
             self.window
                 .setResizeIncrements_(NSSize::new(incr.x.into(), incr.y.into()));
@@ -1547,6 +1536,22 @@ fn apply_decorations_to_window(
             // hiding the subview prevents it from participating in normal visible/hit-tested view behavior
             let _: () =
                 msg_send![*titlebar_view_container.load(), setHidden: to_yes_no(!has_decorations)];
+        }
+
+        let integrated = decorations.contains(WindowDecorations::INTEGRATED_BUTTONS);
+        // NSWindow uses logical points, independently of terminal backing pixels.
+        // Apply the minimum even when snapping to terminal cell sizes is disabled.
+        if integrated {
+            let current: NSSize = msg_send![**window, contentMinSize];
+            let minimum = NSSize::new(current.width.max(360.), current.height.max(180.));
+            let _: () = msg_send![**window, setContentMinSize: minimum];
+        }
+        // Public AppKit API available on Ventura. Restore Automatic when
+        // switching back to a normal titlebar.
+        let supports_separator: BOOL = msg_send![**window, respondsToSelector: sel!(setTitlebarSeparatorStyle:)];
+        if from_yes_no(supports_separator) {
+            let style: NSInteger = if integrated { 1 } else { 0 }; // None / Automatic
+            let _: () = msg_send![**window, setTitlebarSeparatorStyle: style];
         }
 
         let _: () = msg_send![**window, setMovable: to_yes_no(has_decorations)];

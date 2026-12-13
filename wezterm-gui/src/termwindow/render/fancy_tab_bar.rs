@@ -249,6 +249,181 @@ impl crate::TermWindow {
             }
         };
 
+        // The native integrated header needs a bounded layout, rather than
+        // floating the status over tabs that were sized against the whole window.
+        // Leave the non-native/fallback layout unchanged.
+        if self.config.window_decorations.contains(window::WindowDecorations::INTEGRATED_BUTTONS)
+            && self.config.integrated_title_button_style == IntegratedTitleButtonStyle::MacOsNative
+            && !self.config.tab_bar_at_bottom
+        {
+            let border = self.get_os_border();
+            let width = (self.dimensions.pixel_width as f32
+                - (border.left + border.right).get() as f32).max(0.);
+            let cell = (metrics.cell_size.width as f32).max(1.);
+            let layout = |elem: &Element, available: f32| {
+                let available = available.max(0.);
+                self.compute_element(
+                    &LayoutContext {
+                        height: DimensionContext {
+                            dpi: self.dimensions.dpi as f32,
+                            pixel_max: tab_bar_height,
+                            pixel_cell: metrics.cell_size.height as f32,
+                        },
+                        width: DimensionContext {
+                            dpi: self.dimensions.dpi as f32,
+                            pixel_max: available,
+                            pixel_cell: cell,
+                        },
+                        bounds: euclid::rect(0., 0., available, tab_bar_height),
+                        metrics: &metrics,
+                        gl_state: self.render_state.as_ref().unwrap(),
+                        zindex: 10,
+                    },
+                    elem,
+                )
+            };
+            let root = Element::new(&font, ElementContent::Children(vec![]))
+                .item_type(UIItemType::TabBar(TabBarItem::None))
+                .min_width(Some(Dimension::Pixels(width)))
+                .min_height(Some(Dimension::Pixels(tab_bar_height)))
+                .colors(bar_colors.clone());
+            let mut computed = layout(&root, width)?;
+            let mut children = vec![];
+            let place = |mut kid: ComputedElement, x: f32| {
+                let dx = x - kid.bounds.min_x();
+                let dy = (tab_bar_height - kid.bounds.height()) / 2. - kid.bounds.min_y();
+                kid.translate(euclid::vec2(dx, dy));
+                kid
+            };
+
+            // Preserve the established horizontal clearance for traffic lights.
+            let mut left = if self.window_state.contains(window::WindowState::FULL_SCREEN) {
+                0.5 * cell
+            } else {
+                90. + 4. * cell
+            }.min(width);
+            let mut right = width;
+            let min_slot = 9. * cell + 2.;
+            // Measure actual status text before allocating any tab width.
+            // If it cannot fit alongside a compact tab, omit it for that layout.
+            if let Some(item) = items.iter().find(|item| matches!(item.item, TabBarItem::RightStatus)) {
+                let mut elem = item_to_elem(item);
+                elem.padding.right = Dimension::Cells(1.5);
+                let kid = layout(&elem, width)?;
+                let w = kid.bounds.width();
+                if w > 0. && w + cell + min_slot <= right - left {
+                    right -= w;
+                    children.push(place(kid, right));
+                    right -= cell;
+                }
+            }
+            if let Some(item) = items.iter().find(|item| matches!(item.item, TabBarItem::LeftStatus)) {
+                let kid = layout(&item_to_elem(item), (right - left).max(0.))?;
+                let w = kid.bounds.width();
+                if w > 0. && w + cell + min_slot <= right - left {
+                    children.push(place(kid, left));
+                    left += w + cell;
+                }
+            }
+
+            // Reserve room for the optional plus button only when it fits.
+            let mut new_tab = None;
+            if let Some(item) = items.iter().find(|item| matches!(item.item, TabBarItem::NewTabButton)) {
+                let kid = layout(&item_to_elem(item), (right - left).max(0.))?;
+                let w = kid.bounds.width();
+                if w > 0. && w + min_slot <= right - left {
+                    right -= w;
+                    new_tab = Some((kid, right));
+                }
+            }
+            let tabs: Vec<_> = items.iter().filter(|item| matches!(item.item, TabBarItem::Tab { .. })).collect();
+            let active = tabs.iter().position(|item| matches!(item.item, TabBarItem::Tab { active: true, .. })).unwrap_or(0);
+            let budget = (right - left).max(0.);
+            let capacity = ((budget / min_slot).floor() as usize).max(1);
+            let overflow = tabs.len() > capacity;
+            // Keep the active tab in the visible range. When there are too
+            // many tabs, compact navigation targets select adjacent hidden tabs.
+            let visible = if overflow {
+                capacity.saturating_sub(2).max(1)
+            } else {
+                tabs.len()
+            }.min(tabs.len());
+            let start = active.saturating_sub(visible / 2).min(tabs.len().saturating_sub(visible));
+            let end = start + visible;
+            let before = overflow && start > 0 && capacity >= 3;
+            let after = overflow && end < tabs.len() && capacity >= 3;
+            let cycle = overflow && capacity == 2 && !tabs.is_empty();
+            let slots = visible + before as usize + after as usize + cycle as usize;
+            let slot_width = budget / slots.max(1) as f32;
+            let nav = |label: &str, item: &TabEntry| {
+                Element::new(&font, ElementContent::Text(label.to_string()))
+                    .item_type(UIItemType::TabBar(item.item.clone()))
+                    .padding(BoxDimension {
+                        left: Dimension::Cells(0.5),
+                        right: Dimension::Cells(0.5),
+                        ..BoxDimension::default()
+                    })
+                    .colors(bar_colors.clone())
+            };
+            let mut elements = vec![];
+            if before {
+                elements.push(nav("‹", tabs[start - 1]));
+            }
+            for item in &tabs[start..end] {
+                let mut elem = item_to_elem(item);
+                if let TabBarItem::Tab { tab_idx, active } = item.item {
+                    if self.config.show_close_tab_button_in_tabs {
+                        if let ElementContent::Children(kids) = &mut elem.content {
+                            kids.push(make_x_button(&font, &metrics, &colors, tab_idx, active));
+                        }
+                    }
+                }
+                elements.push(elem);
+            }
+            if after {
+                elements.push(nav("›", tabs[end]));
+            }
+            if cycle {
+                elements.push(nav("›", tabs[(active + 1) % tabs.len()]));
+            }
+            for mut elem in elements {
+                // compute_element's max width excludes the outer margins.
+                // Budget both margins and padding so no capsule can encroach
+                // on the next tab or the right status. Only place fitting items.
+                let margin = elem.margin.left.evaluate_as_pixels(DimensionContext {
+                    dpi: self.dimensions.dpi as f32,
+                    pixel_max: slot_width,
+                    pixel_cell: cell,
+                }) + elem.margin.right.evaluate_as_pixels(DimensionContext {
+                    dpi: self.dimensions.dpi as f32,
+                    pixel_max: slot_width,
+                    pixel_cell: cell,
+                });
+                let available = (slot_width - margin).max(0.);
+                if available < 3. * cell {
+                    continue;
+                }
+                elem.max_width = Some(Dimension::Pixels(available));
+                let kid = layout(&elem, available)?;
+                let w = kid.bounds.width();
+                if w > 0. && left + w <= right + 0.01 && w <= slot_width + 0.01 {
+                    children.push(place(kid, left));
+                    left += w;
+                }
+            }
+            if let Some((kid, x)) = new_tab {
+                children.push(place(kid, x));
+            }
+            // No decorative separator: the same terminal canvas underlies
+            // the header and panes. Preserve the full drag/hit-test surface.
+            computed.content = ComputedElementContent::Children(children);
+            computed.translate(euclid::vec2(border.left.get() as f32, border.top.get() as f32));
+            if let Some(window) = self.window.as_ref() {
+                window.center_integrated_title_buttons(border.top.get() as f32, tab_bar_height);
+            }
+            return Ok(computed);
+        }
+
         let num_tabs: f32 = items
             .iter()
             .map(|item| match item.item {

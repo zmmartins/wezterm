@@ -1,15 +1,15 @@
-name: Celluloid native window drag candidate
+name: Celluloid v5.4.3 integrated header candidate
 
 on:
   push:
     branches:
-      - perf/native-window-drag
+      - perf/celluloid-v5.4.3
 
 permissions:
   contents: read
 
 concurrency:
-  group: celluloid-native-window-drag
+  group: celluloid-v543
   cancel-in-progress: true
 
 jobs:
@@ -81,7 +81,7 @@ jobs:
       - name: Upload experimental archive
         uses: actions/upload-artifact@v7
         with:
-          name: wezterm-celluloid-native-window-drag-macos-intel
+          name: wezterm-celluloid-v5.4.3-macos-intel
           path: |
             WezTerm-*.zip
             SHA256SUMS.txt
