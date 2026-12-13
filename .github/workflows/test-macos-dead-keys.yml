@@ -1,15 +1,15 @@
-name: Celluloid v5.4.3 integrated header candidate
+name: Celluloid v5.4.4 tab interaction candidate
 
 on:
   push:
     branches:
-      - perf/celluloid-v5.4.3
+      - perf/celluloid-v5.4.4
 
 permissions:
   contents: read
 
 concurrency:
-  group: celluloid-v543
+  group: celluloid-v544
   cancel-in-progress: true
 
 jobs:
@@ -81,7 +81,7 @@ jobs:
       - name: Upload experimental archive
         uses: actions/upload-artifact@v7
         with:
-          name: wezterm-celluloid-v5.4.3-macos-intel
+          name: wezterm-celluloid-v5.4.4-macos-intel
           path: |
             WezTerm-*.zip
             SHA256SUMS.txt

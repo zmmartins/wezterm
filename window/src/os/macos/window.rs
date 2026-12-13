@@ -1554,6 +1554,11 @@ fn apply_decorations_to_window(
             let _: () = msg_send![**window, setTitlebarSeparatorStyle: style];
         }
 
+        // Keep native titlebar and explicit AppKit dragging available, but
+        // never enable implicit dragging by the content background.
+        if integrated {
+            let _: () = msg_send![**window, setMovableByWindowBackground: NO];
+        }
         let _: () = msg_send![**window, setMovable: to_yes_no(has_decorations)];
     }
 }
@@ -2435,6 +2440,14 @@ impl WindowView {
     // Tell the window/view/layer stuff that we only have a single opaque
     // thing in the window so that it can optimize rendering
     extern "C" fn is_opaque(_this: &Object, _sel: Sel) -> BOOL {
+        NO
+    }
+
+    // This view owns interactive terminal content and the custom tab bar.
+    // AppKit's default is YES for non-opaque views, allowing its implicit
+    // window drag to compete with tab clicks. Only the explicit, hit-tested
+    // performWindowDragWithEvent path may start an integrated header drag.
+    extern "C" fn mouse_down_can_move_window(_this: &Object, _sel: Sel) -> BOOL {
         NO
     }
 
@@ -3428,6 +3441,11 @@ impl WindowView {
             cls.add_method(
                 sel!(isOpaque),
                 Self::is_opaque as extern "C" fn(&Object, Sel) -> BOOL,
+            );
+
+            cls.add_method(
+                sel!(mouseDownCanMoveWindow),
+                Self::mouse_down_can_move_window as extern "C" fn(&Object, Sel) -> BOOL,
             );
 
             cls.add_method(
