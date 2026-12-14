@@ -1,0 +1,95 @@
+name: Celluloid upstream reference (unpatched)
+
+on:
+  push:
+    branches:
+      - perf/upstream-baseline
+
+permissions:
+  contents: read
+
+concurrency:
+  group: celluloid-upstream-baseline
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    env:
+      CARGO_INCREMENTAL: "0"
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      # Build the bundled libgit2 instead of linking against runner Homebrew.
+      LIBGIT2_NO_PKG_CONFIG: "1"
+      LIBGIT2_NO_VENDOR: "0"
+    steps:
+      - name: Checkout unpatched upstream source
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Verify native Intel toolchain
+        shell: bash
+        run: |
+          test "$(uname -m)" = x86_64
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-apple-darwin
+          rustup target add x86_64-apple-darwin
+          test "$(xcrun --show-sdk-version)" = 15.5
+          test "$(rustc --version | cut -d " " -f 2)" = 1.100.1
+          xcodebuild -version
+          rustc -vV
+          cargo --version
+          xcrun --show-sdk-version
+          df -h .
+
+      - name: Install upstream system dependencies
+        shell: bash
+        run: env CI=yes PATH="$PATH" ./get-deps
+
+      - name: Build native Intel application
+        shell: bash
+        run: |
+          cargo build --locked --release -p wezterm -p wezterm-gui -p wezterm-mux-server -p strip-ansi-escapes
+          file target/release/wezterm target/release/wezterm-gui
+          xcrun vtool -show-build target/release/wezterm-gui
+          df -h .
+
+      - name: Audit native executable dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          for bin in wezterm wezterm-gui wezterm-mux-server strip-ansi-escapes; do
+            executable="target/release/$bin"
+            echo "=== $executable ==="
+            test -f "$executable"
+            test "$(lipo -archs "$executable")" = x86_64
+            dependencies="$(otool -L "$executable")"
+            printf '%s\n' "$dependencies"
+            # This bundle contains no private dylibs. Reject any dependency
+            # outside the standard macOS system library/framework locations.
+            if ! printf '%s\n' "$dependencies" | awk 'NR > 1 && $1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\/Library\/Frameworks\// { print "Unexpected dependency: " $1 > "/dev/stderr"; bad=1 } END { exit bad+0 }'; then
+              echo "::error::Non-system dependency in $bin"
+              exit 1
+            fi
+            xcrun vtool -show-build "$executable"
+          done
+          target/release/wezterm --version
+
+      - name: Package using upstream script
+        shell: bash
+        run: |
+          bash ci/deploy.sh
+          shasum -a 256 WezTerm-*.zip > SHA256SUMS.txt
+
+      - name: Upload experimental archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: wezterm-upstream-baseline-macos-intel
+          path: |
+            WezTerm-*.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
