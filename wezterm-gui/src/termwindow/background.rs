@@ -6,9 +6,9 @@ use crate::utilsprites::RenderMetrics;
 use crate::Dimensions;
 use anyhow::Context;
 use config::{
-    BackgroundHorizontalAlignment, BackgroundLayer, BackgroundRepeat, BackgroundSize,
-    BackgroundSource, BackgroundVerticalAlignment, ConfigHandle, DimensionContext, Gradient,
-    GradientOrientation,
+    BackgroundAttachment, BackgroundHorizontalAlignment, BackgroundLayer, BackgroundOrigin,
+    BackgroundRepeat, BackgroundSize, BackgroundSource, BackgroundVerticalAlignment, ConfigHandle,
+    Dimension, DimensionContext, Gradient, GradientOrientation,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -242,16 +242,54 @@ impl CachedImage {
     }
 }
 
+enum LoadedBackgroundSource {
+    Image(Arc<ImageData>),
+    Solid(LinearRgba),
+}
+
 pub struct LoadedBackgroundLayer {
-    pub source: Arc<ImageData>,
+    source: LoadedBackgroundSource,
     pub def: BackgroundLayer,
+}
+
+// Optimize only a single fixed, unshifted, full-window color layer.
+// Keep all other backgrounds on the existing image path.
+fn full_window_solid_color(layer: &BackgroundLayer, single_layer: bool) -> Option<LinearRgba> {
+    let BackgroundSource::Color(color) = &layer.source else {
+        return None;
+    };
+    if !single_layer
+        || !matches!(layer.width, BackgroundSize::Dimension(Dimension::Percent(p)) if p == 1.)
+        || !matches!(layer.height, BackgroundSize::Dimension(Dimension::Percent(p)) if p == 1.)
+        || !matches!(layer.origin, BackgroundOrigin::BorderBox)
+        || !matches!(layer.attachment, BackgroundAttachment::Fixed)
+        || layer.horizontal_offset.is_some()
+        || layer.vertical_offset.is_some()
+        || layer.repeat_x_size.is_some()
+        || layer.repeat_y_size.is_some()
+        || !matches!(layer.horizontal_align, BackgroundHorizontalAlignment::Left)
+        || !matches!(layer.vertical_align, BackgroundVerticalAlignment::Top)
+    {
+        return None;
+    }
+    // Preserve the quantization of the old RGBA8 texture.
+    let (r, g, b, a) = color.to_srgb_u8();
+    Some(LinearRgba::with_srgba(r, g, b, a))
 }
 
 fn load_background_layer(
     layer: &BackgroundLayer,
     dimensions: &Dimensions,
     render_metrics: &RenderMetrics,
+    single_layer: bool,
 ) -> anyhow::Result<LoadedBackgroundLayer> {
+    if let Some(color) = full_window_solid_color(layer, single_layer) {
+        return Ok(LoadedBackgroundLayer {
+            source: LoadedBackgroundSource::Solid(color),
+            def: layer.clone(),
+        });
+    }
+
     let h_context = DimensionContext {
         dpi: dimensions.dpi as f32,
         pixel_max: dimensions.pixel_width as f32,
@@ -331,7 +369,7 @@ fn load_background_layer(
     };
 
     Ok(LoadedBackgroundLayer {
-        source: data,
+        source: LoadedBackgroundSource::Image(data),
         def: layer.clone(),
     })
 }
@@ -344,7 +382,12 @@ pub fn load_background_image(
     let mut layers = vec![];
     for layer in &config.background {
         let load_start = std::time::Instant::now();
-        match load_background_layer(layer, dimensions, render_metrics) {
+        match load_background_layer(
+            layer,
+            dimensions,
+            render_metrics,
+            config.background.len() == 1,
+        ) {
             Ok(layer) => {
                 log::trace!("loaded layer in {:?}", load_start.elapsed());
                 layers.push(layer);
@@ -368,7 +411,10 @@ pub fn reload_background_image(
     // animation state can be preserved across the reload.
     let map: HashMap<_, _> = existing
         .iter()
-        .map(|layer| (layer.source.hash(), &layer.source))
+        .filter_map(|layer| match &layer.source {
+            LoadedBackgroundSource::Image(image) => Some((image.hash(), image)),
+            LoadedBackgroundSource::Solid(_) => None,
+        })
         .collect();
 
     CachedImage::mark();
@@ -377,10 +423,10 @@ pub fn reload_background_image(
     let result = load_background_image(config, dimensions, render_metrics)
         .into_iter()
         .map(|mut layer| {
-            let hash = layer.source.hash();
-
-            if let Some(existing) = map.get(&hash) {
-                layer.source = Arc::clone(existing);
+            if let LoadedBackgroundSource::Image(image) = &mut layer.source {
+                if let Some(existing) = map.get(&image.hash()) {
+                    *image = Arc::clone(existing);
+                }
             }
 
             layer
@@ -425,8 +471,29 @@ impl crate::TermWindow {
 
         let color = bg_color.mul_alpha(layer.def.opacity);
 
+        let image = match &layer.source {
+            LoadedBackgroundSource::Solid(solid) => {
+                let width = self.dimensions.pixel_width as f32;
+                let height = self.dimensions.pixel_height as f32;
+                if width <= 0. || height <= 0. {
+                    return Ok(false);
+                }
+                // Use the original background z-index and alpha blending.
+                // Keep the layer present so panes do not paint another
+                // background over the translucent window canvas.
+                let mut quad = layer0.allocate()?;
+                quad.set_position(-width / 2., -height / 2., width / 2., height / 2.);
+                quad.set_texture(gl_state.util_sprites.filled_box.texture_coords());
+                quad.set_is_background();
+                quad.set_fg_color(solid.mul_alpha(color.3));
+                quad.set_hsv(Some(layer.def.hsb));
+                return Ok(true);
+            }
+            LoadedBackgroundSource::Image(image) => image,
+        };
+
         let (sprite, next_due, load_state) = gl_state.glyph_cache.borrow_mut().cached_image(
-            &layer.source,
+            image,
             None,
             self.allow_images,
         )?;
@@ -584,5 +651,56 @@ impl crate::TermWindow {
         }
 
         Ok(emitted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn full_window_layer() -> BackgroundLayer {
+        BackgroundLayer {
+            source: BackgroundSource::Color(Default::default()),
+            origin: BackgroundOrigin::BorderBox,
+            attachment: BackgroundAttachment::Fixed,
+            repeat_x: BackgroundRepeat::Repeat,
+            repeat_y: BackgroundRepeat::Repeat,
+            repeat_x_size: None,
+            repeat_y_size: None,
+            vertical_align: BackgroundVerticalAlignment::Top,
+            horizontal_align: BackgroundHorizontalAlignment::Left,
+            vertical_offset: None,
+            horizontal_offset: None,
+            opacity: 0.7,
+            hsb: Default::default(),
+            width: BackgroundSize::Dimension(Dimension::Percent(1.)),
+            height: BackgroundSize::Dimension(Dimension::Percent(1.)),
+        }
+    }
+
+    #[test]
+    fn solid_background_accepts_full_window_color() {
+        let layer = full_window_layer();
+        assert!(full_window_solid_color(&layer, true).is_some());
+        assert!(full_window_solid_color(&layer, false).is_none());
+    }
+
+    #[test]
+    fn solid_background_rejects_non_full_window_layout() {
+        let mut layer = full_window_layer();
+        layer.width = BackgroundSize::Dimension(Dimension::Percent(0.5));
+        assert!(full_window_solid_color(&layer, true).is_none());
+        let mut layer = full_window_layer();
+        layer.vertical_offset = Some(Dimension::Pixels(5.));
+        assert!(full_window_solid_color(&layer, true).is_none());
+        let mut layer = full_window_layer();
+        layer.attachment = BackgroundAttachment::Scroll;
+        assert!(full_window_solid_color(&layer, true).is_none());
+        let mut layer = full_window_layer();
+        layer.repeat_x_size = Some(Dimension::Pixels(50.));
+        assert!(full_window_solid_color(&layer, true).is_none());
+        let mut layer = full_window_layer();
+        layer.origin = BackgroundOrigin::PaddingBox;
+        assert!(full_window_solid_color(&layer, true).is_none());
     }
 }
